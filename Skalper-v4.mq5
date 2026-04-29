@@ -40,9 +40,13 @@ input group "General Settings";
 static input int InpMagicnumber = 123456;
 static input double lotsProcentage = 0.01;
 static input double InpCommission = 7;
-static input int MaxSpreadPoints = 15;
-static input int MinTakeProfit = 30;
-static input int MinStopLossProfit = 30;
+input int MaxSpreadPoints = 15;
+input int MinTakeProfit = 30;
+input int MinForStartingHedge = 20;
+input int MinStopLossProfit = 30;
+input int MinDifferenceForTakeProfit = 10;
+input int MinDifferenceForTakeProfitHedge = 15;
+input int RecoveryDistanceMoney = 20;
 
 double angle = 0;
 
@@ -54,11 +58,15 @@ double currentSellProfitMax = -10000;
 double currentBuyProfitMin = 10000;
 double currentSellProfitMin = 10000;
 
+double maxPrice = -DBL_MAX;
+double minPrice = DBL_MAX;
+
 double profit = 0.0;
 
 // Hedging tracking
 bool inHedge = false;
 double hedgeStartProfit = 0.0;
+double hedgeRecoveryPoint = 0.0;
 
 //+------------------------------------------------------------------+
 //| Expert initialization function                                   |
@@ -94,136 +102,237 @@ void OnTick()
    GetStatisticsNew();
    GetProfit();
    UpdatePanel();
-   //---
+   UpdateMinMaxAndDrawLines();
    OnTickUpdate(InpMagicnumber);
    Trade();
 }
 
 void Trade()
 {
-   angle = GetMA8Angle_Normalised(_Symbol, PERIOD_CURRENT, 0, 14);
+   angle = CalculateMA8Angle();
+   // Only check spread if there are no open positions (to avoid excessive log spam)
+   static int lastSpreadLogged = -1;
    if (buyOrders == 0 && sellOrders == 0 && spread > MaxSpreadPoints)
+   {
       return;
+   }
 
-   if (buyOrders == 0 && angle > 15)
+   if (buyOrders == 0 && sellOrders == 0)
    {
-      ExecuteTrade("buy", currentTick.ask, lotsProcentage);
-      return;
-   }
-   if (sellOrders == 0 && angle < -15)
-   {
-      ExecuteTrade("sell", currentTick.bid, lotsProcentage);
-      return;
-   }
-   if (buyOrders > 0 && sellOrders == 0)
-   {
-      if (buyOrders == 1 && currentBuyProfit > 0 && currentBuyProfitMax - currentBuyProfit >= MinStopLossProfit * lotsProcentage && currentBuyProfit >= MinTakeProfit * lotsProcentage)
+      if (iClose(_Symbol, PERIOD_CURRENT, 1) < maxPrice - 30 * _Point)
       {
-         CloseAllOrdersOfType("buy", InpMagicnumber);
-         return;
-      }
-      if (buyOrders > 0 && currentBuyProfit < -MinStopLossProfit * lotsProcentage)
-      {
-         hedgeStartProfit = profit;
-         inHedge = true;
+         Print("Trade Decision: Execute SELL. Reason: iClose < MaxPrice - 30 points");
          ExecuteTrade("sell", currentTick.bid, lotsProcentage);
          return;
       }
-   }
-   if (sellOrders > 0 && buyOrders == 0)
-   {
-      if (sellOrders == 1 && currentSellProfit > 0 && currentSellProfitMax - currentSellProfit >= MinStopLossProfit * lotsProcentage && currentSellProfit >= MinTakeProfit * lotsProcentage)
+      if (iClose(_Symbol, PERIOD_CURRENT, 1) > minPrice + 30 * _Point)
       {
-         CloseAllOrdersOfType("sell", InpMagicnumber);
-         return;
-      }
-      if (sellOrders > 0 && currentSellProfit > MinStopLossProfit * lotsProcentage)
-      {
-         hedgeStartProfit = profit;
-         inHedge = true;
+         Print("Trade Decision: Execute BUY. Reason: iClose > MinPrice + 30 points");
          ExecuteTrade("buy", currentTick.ask, lotsProcentage);
          return;
       }
    }
-   if (buyOrders > 0 && sellOrders > 0)
+   if (buyOrders > 0 && sellOrders == 0)
    {
-      if (currentSellProfitMax - currentSellProfit >= MinStopLossProfit * lotsProcentage && currentSellProfit >= MinTakeProfit * lotsProcentage)
-      {
-         CloseAllOrdersOfType("sell", InpMagicnumber);
-         return;
-      }
-      if (currentBuyProfitMax - currentBuyProfit >= MinStopLossProfit * lotsProcentage && currentBuyProfit >= MinTakeProfit * lotsProcentage)
+      if (!inHedge && currentBuyProfit >= MinTakeProfit * lotsProcentage && currentBuyProfitMax > currentBuyProfit && (currentBuyProfitMax - currentBuyProfit) >= MinDifferenceForTakeProfit * lotsProcentage)
       {
          CloseAllOrdersOfType("buy", InpMagicnumber);
+         currentBuyProfitMax = -10000;
+         return;
+      }
+      if (!inHedge && currentBuyProfit <= -MinForStartingHedge * lotsProcentage)
+      {
+         ExecuteTrade("sell", currentTick.bid, lotsProcentage);
+         currentSellProfitMax = -10000;
+         return;
+      }
+      if (inHedge)
+      {
+         if (buyOrders == 1 && hedgeRecoveryPoint < 0 && hedgeRecoveryPoint > currentBuyProfit && MathAbs(hedgeRecoveryPoint - currentBuyProfit) >= MinDifferenceForTakeProfitHedge * lotsProcentage)
+         {
+            ExecuteTrade("sell", currentTick.bid, lotsProcentage);
+            currentSellProfitMax = -10000;
+            return;
+         }
+         if (buyOrders == 1 && angle > 60 && MathAbs(hedgeRecoveryPoint - currentBuyProfit) >= MinDifferenceForTakeProfitHedge * lotsProcentage)
+         {
+            ExecuteTrade("sell", currentTick.bid, lotsProcentage);
+            currentSellProfitMax = -10000;
+            return;
+         }
+         if (buyOrders > 1)
+         {
+            for (int i = PositionsTotal() - 1; i >= 0; i--)
+            {
+               if (posInfo.SelectByIndex(i))
+               {
+                  if (posInfo.Symbol() == _Symbol && posInfo.Magic() == InpMagicnumber)
+                  {
+                     int type = (int)PositionGetInteger(POSITION_TYPE);
+                     double profitTemp = PositionGetDouble(POSITION_PROFIT);
+
+                     if (type == POSITION_TYPE_BUY)
+                     {
+                        if (profitTemp > 0 && profitTemp >= RecoveryDistanceMoney * lotsProcentage)
+                        {
+                           ulong ticket = posInfo.Ticket();
+                           trade.PositionClose(ticket);
+                           ExecuteTrade("sell", currentTick.bid, lotsProcentage);
+                           currentSellProfitMax = -10000;
+                           break;
+                        }
+                     }
+                  }
+               }
+            }
+         }
+      }
+   }
+
+   if (sellOrders > 0 && buyOrders == 0)
+   {
+      if (!inHedge && currentSellProfit >= MinTakeProfit * lotsProcentage && currentSellProfitMax > currentSellProfit && (currentSellProfitMax - currentSellProfit) >= MinDifferenceForTakeProfit * lotsProcentage)
+      {
+         CloseAllOrdersOfType("sell", InpMagicnumber);
+         currentSellProfitMax = -10000;
+         return;
+      }
+      if (!inHedge && currentSellProfit <= -MinForStartingHedge * lotsProcentage)
+      {
+         ExecuteTrade("buy", currentTick.ask, lotsProcentage);
+         currentBuyProfitMax = -10000;
+         return;
+      }
+      if (inHedge)
+      {
+         if (sellOrders == 1 && hedgeRecoveryPoint < 0 && hedgeRecoveryPoint > currentSellProfit && MathAbs(hedgeRecoveryPoint - currentSellProfit) >= MinDifferenceForTakeProfitHedge * lotsProcentage)
+         {
+            ExecuteTrade("buy", currentTick.ask, lotsProcentage);
+            currentBuyProfitMax = -10000;
+            return;
+         }
+         if (sellOrders == 1 && angle < -60 && MathAbs(hedgeRecoveryPoint - currentSellProfit) >= MinDifferenceForTakeProfitHedge * lotsProcentage)
+         {
+            ExecuteTrade("buy", currentTick.ask, lotsProcentage);
+            currentBuyProfitMax = -10000;
+            return;
+         }
+         if (sellOrders > 1)
+         {
+            for (int i = PositionsTotal() - 1; i >= 0; i--)
+            {
+               if (posInfo.SelectByIndex(i))
+               {
+                  if (posInfo.Symbol() == _Symbol && posInfo.Magic() == InpMagicnumber)
+                  {
+                     int type = (int)PositionGetInteger(POSITION_TYPE);
+                     double profitTemp = PositionGetDouble(POSITION_PROFIT);
+
+                     if (type == POSITION_TYPE_SELL)
+                     {
+                        if (profitTemp > 0 && profitTemp >= RecoveryDistanceMoney * lotsProcentage)
+                        {
+                           ulong ticket = posInfo.Ticket();
+                           trade.PositionClose(ticket);
+                           ExecuteTrade("buy", currentTick.bid, lotsProcentage);
+                           currentBuyProfitMax = -10000;
+                           break;
+                        }
+                     }
+                  }
+               }
+            }
+         }
+      }
+   }
+   if (buyOrders > 0 && sellOrders > 0)
+   {
+      if (currentBuyProfit > MinTakeProfit * lotsProcentage && currentBuyProfitMax > currentBuyProfit && (currentBuyProfitMax - currentBuyProfit) >= MinDifferenceForTakeProfit * lotsProcentage)
+      {
+         ExecuteTrade("sell", currentTick.bid, lotsProcentage);
+         CloseAllOrdersOfType("buy", InpMagicnumber);
+
+         currentBuyProfitMax = -10000;
+         hedgeRecoveryPoint = currentSellProfit;
+         return;
+      }
+      if (currentSellProfit > MinTakeProfit * lotsProcentage && currentSellProfitMax > currentSellProfit && (currentSellProfitMax - currentSellProfit) >= MinDifferenceForTakeProfit * lotsProcentage)
+      {
+         ExecuteTrade("buy", currentTick.ask, lotsProcentage);
+         CloseAllOrdersOfType("sell", InpMagicnumber);
+
+         currentSellProfitMax = -10000;
+         hedgeRecoveryPoint = currentBuyProfit;
          return;
       }
    }
 }
 //+------------------------------------------------------------------+
 
-//+------------------------------------------------------------------+
-//| Calculate ATR manually (average true range over N bars)          |
-//+------------------------------------------------------------------+
-double ManualATR(string symbol, ENUM_TIMEFRAMES timeframe, int period, int shift)
+void UpdateMinMaxAndDrawLines()
 {
-   double sumTR = 0;
-   int bars = 0;
-   for (int i = shift; i < shift + period; i++)
+   MqlTick tick;
+   if (SymbolInfoTick(_Symbol, tick))
    {
-      double high = iHigh(symbol, timeframe, i);
-      double low = iLow(symbol, timeframe, i);
-      double closePrev = iClose(symbol, timeframe, i + 1);
-      if (high == 0 || low == 0 || closePrev == 0)
-         continue;
+      double price = (tick.ask + tick.bid) / 2.0;
+      double point = _Point;
 
-      double tr = fmax(high - low, fmax(fabs(high - closePrev), fabs(low - closePrev)));
-      sumTR += tr;
-      bars++;
+      // Reset max if price is 20 points above min and min/max distance >= 60 points
+      if (minPrice != DBL_MAX && price >= minPrice + 20 * point && MathAbs(maxPrice - minPrice) >= 60 * point)
+      {
+         maxPrice = price;
+         minPrice = price;
+      }
+      // Reset min if price is 20 points below max and min/max distance >= 60 points
+      else if (maxPrice != -DBL_MAX && price <= maxPrice - 20 * point && MathAbs(maxPrice - minPrice) >= 60 * point)
+      {
+         minPrice = price;
+         maxPrice = price;
+      }
+      else
+      {
+         if (price > maxPrice)
+            maxPrice = price;
+         if (price < minPrice)
+            minPrice = price;
+      }
    }
-   if (bars == 0)
-      return 0;
-   return sumTR / bars;
+
+   //--- Draw/update lines for max and min
+   string maxLine = "MAX_LINE";
+   string minLine = "MIN_LINE";
+   long chartId = ChartID();
+
+   // Max line
+   if (ObjectFind(chartId, maxLine) < 0)
+      ObjectCreate(chartId, maxLine, OBJ_HLINE, 0, 0, maxPrice);
+   ObjectSetDouble(chartId, maxLine, OBJPROP_PRICE, maxPrice);
+   ObjectSetInteger(chartId, maxLine, OBJPROP_COLOR, clrRed);
+
+   // Min line
+   if (ObjectFind(chartId, minLine) < 0)
+      ObjectCreate(chartId, minLine, OBJ_HLINE, 0, 0, minPrice);
+   ObjectSetDouble(chartId, minLine, OBJPROP_PRICE, minPrice);
+   ObjectSetInteger(chartId, minLine, OBJPROP_COLOR, clrGreen);
 }
 
-//+------------------------------------------------------------------+
-//| Calculate angle of 8-period SMA normalised by ATR                |
-//| Returns angle in degrees (positive = up, negative = down)        |
-//+------------------------------------------------------------------+
-double GetMA8Angle_Normalised(string symbol, ENUM_TIMEFRAMES timeframe, int shift = 0, int atrPeriod = 14)
+// Calculate the angle of the 8-period MA
+double CalculateMA8Angle()
 {
-   if (symbol == "")
-      symbol = _Symbol;
-   if (timeframe == PERIOD_CURRENT)
-      timeframe = Period();
-
-   // --- Calculate 8-period SMA current and previous --------------------
-   double sumCurrent = 0, sumPrev = 0;
-   for (int i = 0; i < 8; i++)
-   {
-      double closeCurrent = iClose(symbol, timeframe, shift + i);
-      double closePrev = iClose(symbol, timeframe, shift + 1 + i);
-      if (closeCurrent == 0 || closePrev == 0)
-         return 0.0;
-      sumCurrent += closeCurrent;
-      sumPrev += closePrev;
-   }
-   double maCurrent = sumCurrent / 8.0;
-   double maPrev = sumPrev / 8.0;
-   double slopePrice = maCurrent - maPrev; // price change per bar
-
-   // --- Get ATR value (manually calculated) ----------------------------
-   double atrValue = ManualATR(symbol, timeframe, atrPeriod, shift);
-   if (atrValue <= 0)
+   int maPeriod = 8;
+   double angle = 0.0;
+   int maHandle = iMA(_Symbol, PERIOD_CURRENT, maPeriod, 0, MODE_SMA, PRICE_CLOSE);
+   if (maHandle == INVALID_HANDLE)
       return 0.0;
 
-   // --- Normalised slope: how many ATRs the SMA moves per bar ---------
-   double slopeNorm = slopePrice / atrValue;
-
-   // --- Convert to angle (degrees) ------------------------------------
-   double angleRad = atan(slopeNorm);
-   double angleDeg = angleRad * 180.0 / M_PI;
-
-   return angleDeg;
+   double maBuf[2];
+   if (CopyBuffer(maHandle, 0, 0, 2, maBuf) == 2)
+   {
+      double delta = maBuf[0] - maBuf[1];
+      angle = MathArctan(delta / _Point) * 180.0 / M_PI;
+   }
+   IndicatorRelease(maHandle);
+   return angle;
 }
 //+------------------------------------------------------------------+
 //| Create panel objects                                             |
