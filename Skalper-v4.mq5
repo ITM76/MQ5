@@ -51,6 +51,8 @@ input int RecoveryDistanceMoney = 20;
 double angle = 0;
 
 double currentProfit = 0;
+double currentSumBuyProfit = 0;
+double currentSumSellProfit = 0;
 double currentBuyProfit = 0;
 double currentSellProfit = 0;
 double currentBuyProfitMax = -10000;
@@ -162,7 +164,14 @@ void Trade()
          }
          if (buyOrders > 1)
          {
-            for (int i = PositionsTotal() - 1; i >= 0; i--)
+            if (currentBuyProfit > 0 && currentBuyProfit >= RecoveryDistanceMoney * lotsProcentage)
+            {
+               CloseAllPositiveOrdersOfType("buy", InpMagicnumber, InpCommission, InpMagicnumber);
+               ExecuteTrade("sell", currentTick.bid, lotsProcentage);
+               currentSellProfitMax = -10000;
+               return;
+            }
+            /*for (int i = PositionsTotal() - 1; i >= 0; i--)
             {
                if (posInfo.SelectByIndex(i))
                {
@@ -184,7 +193,7 @@ void Trade()
                      }
                   }
                }
-            }
+            }*/
          }
       }
    }
@@ -219,7 +228,14 @@ void Trade()
          }
          if (sellOrders > 1)
          {
-            for (int i = PositionsTotal() - 1; i >= 0; i--)
+            if (currentSellProfit > 0 && currentSellProfit >= RecoveryDistanceMoney * lotsProcentage)
+            {
+               CloseAllPositiveOrdersOfType("sell", InpMagicnumber, InpCommission, InpMagicnumber);
+               ExecuteTrade("buy", currentTick.ask, lotsProcentage);
+               currentBuyProfitMax = -10000;
+               return;
+            }
+            /*for (int i = PositionsTotal() - 1; i >= 0; i--)
             {
                if (posInfo.SelectByIndex(i))
                {
@@ -241,7 +257,7 @@ void Trade()
                      }
                   }
                }
-            }
+            }*/
          }
       }
    }
@@ -355,7 +371,7 @@ void MakeLabel(string name, int x, int y, string text, color clr, int fontSize, 
 
 void CreatePanel()
 {
-   int panelW = 200;
+   int panelW = 270;
    int panelH = 295;
    int x = PanelX;
    int y = PanelY;
@@ -449,11 +465,19 @@ void GetStatisticsNew()
             int positionType = (int)PositionGetInteger(POSITION_TYPE);
             if (positionType == POSITION_TYPE_BUY)
             {
-               currentBuyProfit += PositionGetDouble(POSITION_PROFIT);
+               currentSumBuyProfit += PositionGetDouble(POSITION_PROFIT);
+               if (currentBuyProfit < PositionGetDouble(POSITION_PROFIT))
+               {
+                  currentBuyProfit = PositionGetDouble(POSITION_PROFIT);
+               }
             }
             else if (positionType == POSITION_TYPE_SELL)
             {
-               currentSellProfit += PositionGetDouble(POSITION_PROFIT);
+               currentSumSellProfit += PositionGetDouble(POSITION_PROFIT);
+               if (currentSellProfit < PositionGetDouble(POSITION_PROFIT))
+               {
+                  currentSellProfit = PositionGetDouble(POSITION_PROFIT);
+               }
             }
          }
       }
