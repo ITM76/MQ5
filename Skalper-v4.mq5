@@ -33,6 +33,11 @@
 #define LBL_SELLMAX_H "LblSellMaxH"
 #define LBL_SELLMAX_V "LblSellMaxV"
 
+#define BTN_START "BtnStart"
+#define BTN_STOP "BtnStop"
+#define BTN_BUY "BtnBuy"
+#define BTN_SELL "BtnSell"
+
 input int PanelX = 30; // Panel X position
 input int PanelY = 30; // Panel Y position
 
@@ -64,6 +69,9 @@ double maxPrice = -DBL_MAX;
 double minPrice = DBL_MAX;
 
 double profit = 0.0;
+
+// Trading control
+bool tradingEnabled = true;
 
 // Hedging tracking
 bool inHedge = false;
@@ -101,12 +109,15 @@ void OnDeinit(const int reason)
 
 void OnTick()
 {
+
    GetStatisticsNew();
    GetProfit();
+   OnTickUpdate(InpMagicnumber);
    UpdatePanel();
    UpdateMinMaxAndDrawLines();
-   OnTickUpdate(InpMagicnumber);
-   Trade();
+
+   if (tradingEnabled)
+      Trade();
 }
 
 void Trade()
@@ -270,6 +281,7 @@ void Trade()
 
          currentBuyProfitMax = -10000;
          hedgeRecoveryPoint = currentSellProfit;
+         inHedge = true;
          return;
       }
       if (currentSellProfit > MinTakeProfit * lotsProcentage && currentSellProfitMax > currentSellProfit && (currentSellProfitMax - currentSellProfit) >= MinDifferenceForTakeProfit * lotsProcentage)
@@ -279,6 +291,7 @@ void Trade()
 
          currentSellProfitMax = -10000;
          hedgeRecoveryPoint = currentBuyProfit;
+         inHedge = true;
          return;
       }
    }
@@ -372,7 +385,7 @@ void MakeLabel(string name, int x, int y, string text, color clr, int fontSize, 
 void CreatePanel()
 {
    int panelW = 270;
-   int panelH = 295;
+   int panelH = 320;
    int x = PanelX;
    int y = PanelY;
 
@@ -423,6 +436,83 @@ void CreatePanel()
    // Row 7 – Hedge status
    MakeLabel(LBL_HEDGE_H, x + 8, y + 243, "Hedge:", clrSilver, 9);
    MakeLabel(LBL_HEDGE_V, x + 90, y + 243, "--", clrAqua, 9, "Arial Bold");
+
+   // Start Button
+   ObjectCreate(0, BTN_START, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, BTN_START, OBJPROP_XDISTANCE, x + 8);
+   ObjectSetInteger(0, BTN_START, OBJPROP_YDISTANCE, y + 270);
+   ObjectSetInteger(0, BTN_START, OBJPROP_XSIZE, 60);
+   ObjectSetInteger(0, BTN_START, OBJPROP_YSIZE, 20);
+   ObjectSetString(0, BTN_START, OBJPROP_TEXT, "Start");
+   ObjectSetInteger(0, BTN_START, OBJPROP_COLOR, clrDodgerBlue);
+   ObjectSetInteger(0, BTN_START, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, BTN_START, OBJPROP_SELECTABLE, true);
+
+   // Stop Button
+   ObjectCreate(0, BTN_STOP, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_XDISTANCE, x + 80);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_YDISTANCE, y + 270);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_XSIZE, 60);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_YSIZE, 20);
+   ObjectSetString(0, BTN_STOP, OBJPROP_TEXT, "Stop");
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_COLOR, clrRed);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, BTN_STOP, OBJPROP_SELECTABLE, true);
+
+   // Buy Button
+   ObjectCreate(0, BTN_BUY, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, BTN_BUY, OBJPROP_XDISTANCE, x + 8);
+   ObjectSetInteger(0, BTN_BUY, OBJPROP_YDISTANCE, y + 295);
+   ObjectSetInteger(0, BTN_BUY, OBJPROP_XSIZE, 60);
+   ObjectSetInteger(0, BTN_BUY, OBJPROP_YSIZE, 20);
+   ObjectSetString(0, BTN_BUY, OBJPROP_TEXT, "Buy");
+   ObjectSetInteger(0, BTN_BUY, OBJPROP_COLOR, clrDodgerBlue);
+   ObjectSetInteger(0, BTN_BUY, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, BTN_BUY, OBJPROP_SELECTABLE, true);
+
+   // Sell Button
+   ObjectCreate(0, BTN_SELL, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, BTN_SELL, OBJPROP_XDISTANCE, x + 80);
+   ObjectSetInteger(0, BTN_SELL, OBJPROP_YDISTANCE, y + 295);
+   ObjectSetInteger(0, BTN_SELL, OBJPROP_XSIZE, 60);
+   ObjectSetInteger(0, BTN_SELL, OBJPROP_YSIZE, 20);
+   ObjectSetString(0, BTN_SELL, OBJPROP_TEXT, "Sell");
+   ObjectSetInteger(0, BTN_SELL, OBJPROP_COLOR, clrOrangeRed);
+   ObjectSetInteger(0, BTN_SELL, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, BTN_SELL, OBJPROP_SELECTABLE, true);
+}
+//+------------------------------------------------------------------+
+//| Chart event handler for button clicks                           |
+//+------------------------------------------------------------------+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if (id == CHARTEVENT_OBJECT_CLICK)
+   {
+      if (sparam == BTN_START)
+      {
+         tradingEnabled = true;
+         Print("Trading enabled");
+      }
+      else if (sparam == BTN_STOP)
+      {
+         tradingEnabled = false;
+         CloseAllOrdersOfType("buy", InpMagicnumber);
+         CloseAllOrdersOfType("sell", InpMagicnumber);
+         Print("Trading disabled");
+      }
+      else if (sparam == BTN_BUY)
+      {
+         // Manual Buy
+         ExecuteTrade("buy", SymbolInfoDouble(_Symbol, SYMBOL_ASK), lotsProcentage);
+         Print("Manual Buy executed");
+      }
+      else if (sparam == BTN_SELL)
+      {
+         // Manual Sell
+         ExecuteTrade("sell", SymbolInfoDouble(_Symbol, SYMBOL_BID), lotsProcentage);
+         Print("Manual Sell executed");
+      }
+   }
 }
 
 void UpdatePanel()
@@ -450,9 +540,11 @@ void UpdatePanel()
 //+------------------------------------------------------------------+
 void GetStatisticsNew()
 {
-   currentBuyProfit = 0;
-   currentSellProfit = 0;
+   currentBuyProfit = -1000000;  // Initialize to a very low value
+   currentSellProfit = -1000000; // Initialize to a very low value
    currentProfit = 0;
+   currentSumBuyProfit = 0;
+   currentSumSellProfit = 0;
 
    for (int i = PositionsTotal() - 1; i >= 0; i--)
    {
@@ -482,7 +574,7 @@ void GetStatisticsNew()
          }
       }
    }
-   currentProfit = currentBuyProfit + currentSellProfit;
+   currentProfit = currentSumBuyProfit + currentSumSellProfit;
    currentBuyProfitMax = MathMax(currentBuyProfitMax, currentBuyProfit);
    currentSellProfitMax = MathMax(currentSellProfitMax, currentSellProfit);
    currentBuyProfitMin = MathMin(currentBuyProfitMin, currentBuyProfit);
